@@ -1712,15 +1712,9 @@ impl StateMachine {
             self.revocation.clear(revocation::RevocationTag::DisconnectedLabelStable);
         }
 
-        // Sync client IDs from background task (lock-free watch channel)
-        if let Some(ref mut ids_rx) = self.client_id_rx {
-            if ids_rx.has_changed().unwrap_or(false) {
-                let ids = ids_rx.borrow_and_update().clone();
-                if !ids.is_empty() {
-                    self.cached_client_ids = ids;
-                }
-            }
-        }
+        // Sync client IDs from background task (lock-free watch channel).
+        // Empty lists are meaningful: they clear disconnected/stale clients.
+        self.sync_cached_client_ids();
 
         // Counter reset under stable policy: only reset after Connected has been
         // sustained for stable_secs. Prevents flapping sessions from "laundering"
@@ -1753,6 +1747,14 @@ impl StateMachine {
         // Stay-Connected self-return. The revocation bus decides when to
         // demote; until it does, keep returning the same state.
         Ok(State::Connected)
+    }
+
+    fn sync_cached_client_ids(&mut self) {
+        if let Some(ref mut ids_rx) = self.client_id_rx {
+            if ids_rx.has_changed().unwrap_or(false) {
+                self.cached_client_ids = ids_rx.borrow_and_update().clone();
+            }
+        }
     }
 
     /// Single-step graduated session recovery.
@@ -2836,6 +2838,22 @@ login_dialog_timeout_secs = 0
         // to Restarting on the `supervisor.is_running()` check.
         sm.supervisor.set_test_force_running(true);
         sm
+    }
+
+    #[test]
+    fn test_client_id_refresh_can_clear_cached_ids() {
+        let mut sm = make_test_state_machine(MockAgent::default());
+        let (ids_tx, ids_rx) = watch::channel(Vec::<String>::new());
+        sm.client_id_rx = Some(ids_rx);
+        sm.cached_client_ids = vec!["Client 9102".into()];
+
+        ids_tx.send(Vec::new()).unwrap();
+        sm.sync_cached_client_ids();
+
+        assert!(
+            sm.cached_client_ids.is_empty(),
+            "empty client refresh must clear stale API client IDs"
+        );
     }
 
     /// A Gateway main window matching how it shows up in /windows responses.
