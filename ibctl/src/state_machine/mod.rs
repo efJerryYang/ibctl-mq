@@ -1649,6 +1649,7 @@ impl StateMachine {
         let mut probe_login_form = false;
         let mut probe_disconnected_label = false;
         let mut probe_twofa = false;
+        let mut client_ids_refreshed_from_windows = false;
         if let Some(ref windows) = windows_snapshot {
             if probe_needed {
                 for w in windows {
@@ -1677,6 +1678,9 @@ impl StateMachine {
             for win in windows {
                 let _ = self.handler_registry.dispatch(&self.agent_client, win).await;
             }
+
+            self.refresh_cached_client_ids_from_windows(windows).await;
+            client_ids_refreshed_from_windows = true;
         }
 
         // 2FA dialog during Connected — unusual but possible. Not strictly a
@@ -1712,9 +1716,12 @@ impl StateMachine {
             self.revocation.clear(revocation::RevocationTag::DisconnectedLabelStable);
         }
 
-        // Sync client IDs from background task (lock-free watch channel).
-        // Empty lists are meaningful: they clear disconnected/stale clients.
-        self.sync_cached_client_ids();
+        // Sync client IDs from background task (lock-free watch channel) only
+        // if the direct windows snapshot failed. Empty lists are meaningful:
+        // they clear disconnected/stale clients.
+        if !client_ids_refreshed_from_windows {
+            self.sync_cached_client_ids();
+        }
 
         // Counter reset under stable policy: only reset after Connected has been
         // sustained for stable_secs. Prevents flapping sessions from "laundering"
@@ -1755,6 +1762,35 @@ impl StateMachine {
                 self.cached_client_ids = ids_rx.borrow_and_update().clone();
             }
         }
+    }
+
+    async fn refresh_cached_client_ids_from_windows(
+        &mut self,
+        windows: &[crate::agent_client::WindowInfo],
+    ) {
+        const MAX_CLIENT_IDS: usize = 256;
+        let mut ids = Vec::new();
+
+        'outer: for window in windows {
+            if let Ok(tabs_data) = self.agent_client.list_tabs(window.id).await {
+                if let Some(tabs) = tabs_data.get("tabs").and_then(|t| t.as_array()) {
+                    for tab in tabs {
+                        if let Some(title) = tab.get("title").and_then(|t| t.as_str()) {
+                            if ids.len() >= MAX_CLIENT_IDS {
+                                log::warn!(
+                                    "client-ID refresh: hit {} entries, capping",
+                                    MAX_CLIENT_IDS
+                                );
+                                break 'outer;
+                            }
+                            ids.push(title.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        self.cached_client_ids = ids;
     }
 
     /// Single-step graduated session recovery.
@@ -2853,6 +2889,23 @@ login_dialog_timeout_secs = 0
         assert!(
             sm.cached_client_ids.is_empty(),
             "empty client refresh must clear stale API client IDs"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_window_client_id_refresh_can_clear_cached_ids() {
+        let mut sm = make_test_state_machine(MockAgent {
+            windows: vec![gateway_window()],
+            ..MockAgent::default()
+        });
+        sm.cached_client_ids = vec!["Client 9105".into()];
+
+        sm.refresh_cached_client_ids_from_windows(&[gateway_window()])
+            .await;
+
+        assert!(
+            sm.cached_client_ids.is_empty(),
+            "empty Gateway tabs must replace stale cached API client IDs"
         );
     }
 
