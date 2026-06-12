@@ -2283,33 +2283,45 @@ impl StateMachine {
 // (`["Purpose","Status","API Server","disconnected","IBKR GATEWAY"]`),
 // NOT as JTable rows — so we must inspect the labels array.
 
-/// Returns true if the component dump shows "API Server: disconnected" in labels.
-/// Requires BOTH "api server" (case-insensitive) and "disconnected" as labels
-/// to avoid false-positives on benign windows that happen to contain one term.
-fn components_indicate_disconnected(components: &serde_json::Value) -> bool {
+/// Returns the status label associated with the Gateway API server row.
+///
+/// Gateway renders the connection status as adjacent labels, for example:
+/// `["Interactive Brokers API Server", "connected", ..., "API Client", "disconnected"]`.
+/// The API Client row can legitimately be disconnected while the API Server is
+/// connected, so status matching must stay anchored to the API Server label.
+fn api_server_status_label(components: &serde_json::Value) -> Option<String> {
     let labels = match components.get("labels").and_then(|l| l.as_array()) {
         Some(arr) => arr,
-        None => return false,
+        None => return None,
     };
     let texts: Vec<String> = labels.iter()
         .filter_map(|l| l.as_str())
         .map(|s| s.to_lowercase())
         .collect();
-    let has_api_server = texts.iter().any(|s| s.contains("api server"));
-    let has_disconnected = texts.iter().any(|s| s == "disconnected");
-    has_api_server && has_disconnected
+    for (idx, text) in texts.iter().enumerate() {
+        if !text.contains("api server") {
+            continue;
+        }
+        if text.contains("disconnected") {
+            return Some("disconnected".to_string());
+        }
+        if text.contains("connected") {
+            return Some("connected".to_string());
+        }
+        return texts.get(idx + 1).cloned();
+    }
+    None
 }
 
-/// Returns true if the component dump shows "connected" as a standalone label.
+/// Returns true if the component dump shows "API Server: disconnected" in labels.
+fn components_indicate_disconnected(components: &serde_json::Value) -> bool {
+    api_server_status_label(components).is_some_and(|status| status == "disconnected")
+}
+
+/// Returns true if the component dump shows the API Server row as connected.
 /// Used by WaitingForApiReady to positively confirm the Gateway is ready.
 fn components_indicate_connected(components: &serde_json::Value) -> bool {
-    components.get("labels")
-        .and_then(|l| l.as_array())
-        .is_some_and(|labels| {
-            labels.iter().any(|l| {
-                l.as_str().is_some_and(|s| s.to_lowercase() == "connected")
-            })
-        })
+    api_server_status_label(components).is_some_and(|status| status == "connected")
 }
 
 /// Returns true if the component dump indicates a login form (non-empty textfields).
@@ -2583,6 +2595,39 @@ login_dialog_timeout_secs = 0
         "tables": []
     }"#;
 
+    /// Real paper Gateway shape observed locally: the API Server is connected
+    /// while the API Client row is disconnected because no external client is
+    /// attached at that instant. This is healthy and must not revoke Connected.
+    const FIXTURE_API_SERVER_CONNECTED_CLIENT_DISCONNECTED: &str = r#"{
+        "buttons": [],
+        "textfields": [],
+        "trees": [],
+        "labels": [
+            "Purpose","Status",
+            "Interactive Brokers API Server","connected",
+            "Market Data Farm","ON: usfarm",
+            "Historical Data Farm","Inactive: ushmds",
+            "API Client","disconnected",
+            "IBKR GATEWAY"
+        ],
+        "tables": []
+    }"#;
+
+    /// If the API Server row itself is disconnected, a later API Client row
+    /// cannot mask the session-loss signal.
+    const FIXTURE_API_SERVER_DISCONNECTED_CLIENT_CONNECTED: &str = r#"{
+        "buttons": [],
+        "textfields": [],
+        "trees": [],
+        "labels": [
+            "Purpose","Status",
+            "Interactive Brokers API Server","disconnected",
+            "API Client","connected",
+            "IBKR GATEWAY"
+        ],
+        "tables": []
+    }"#;
+
     /// Dump of the login-form window — has populated textfields. Labels contain
     /// neither "api server" nor "disconnected", so the disconnect check must
     /// NOT false-positive on this case (the login-form check catches it instead).
@@ -2626,6 +2671,32 @@ login_dialog_timeout_secs = 0
         assert!(
             !components_indicate_disconnected(&components),
             "must NOT false-positive on login form (login-form check catches this case)"
+        );
+    }
+
+    #[test]
+    fn test_label_check_ignores_disconnected_api_client_when_server_connected() {
+        let components = parse(FIXTURE_API_SERVER_CONNECTED_CLIENT_DISCONNECTED);
+        assert!(
+            !components_indicate_disconnected(&components),
+            "must not revoke when only the API Client row is disconnected"
+        );
+        assert!(
+            components_indicate_connected(&components),
+            "must confirm connected from the API Server row"
+        );
+    }
+
+    #[test]
+    fn test_label_check_detects_disconnected_api_server_even_if_client_connected() {
+        let components = parse(FIXTURE_API_SERVER_DISCONNECTED_CLIENT_CONNECTED);
+        assert!(
+            components_indicate_disconnected(&components),
+            "must revoke when the API Server row is disconnected"
+        );
+        assert!(
+            !components_indicate_connected(&components),
+            "must not confirm connected from a later API Client row"
         );
     }
 
