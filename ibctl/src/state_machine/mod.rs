@@ -1219,6 +1219,17 @@ impl StateMachine {
         let mut found_popup = false;
         if let Ok(windows) = self.agent_client.list_windows().await {
             for win in &windows {
+                let title = win.title.to_lowercase();
+                if title.contains("ib gateway") || title.contains("ibkr gateway") {
+                    let authenticated_root = self
+                        .agent_client
+                        .dump_components(win.id)
+                        .await
+                        .is_ok_and(|components| !components_have_login_form(&components));
+                    if authenticated_root {
+                        continue;
+                    }
+                }
                 if let Some(Ok(_)) = self.handler_registry.dispatch(&self.agent_client, win).await {
                     log::info!("Dismissed popup: {}", win.title);
                     found_popup = true;
