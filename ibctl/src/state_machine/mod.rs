@@ -1676,6 +1676,13 @@ impl StateMachine {
             // probe_needed because handlers are cheap and this is our
             // popup-auto-dismiss path during Connected.
             for win in windows {
+                let title = win.title.to_lowercase();
+                if title.contains("ib gateway") || title.contains("ibkr gateway") {
+                    // The authenticated root window keeps the login-window title.
+                    // Dispatching LoginHandler here submits the credentials again
+                    // and creates a self-conflicting second paper session.
+                    continue;
+                }
                 let _ = self.handler_registry.dispatch(&self.agent_client, win).await;
             }
 
