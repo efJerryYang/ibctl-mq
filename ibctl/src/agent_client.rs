@@ -234,7 +234,19 @@ impl AgentApi for UdsAgent {
         let path = format!("/windows/{}/click", window_id.0);
         let body = serde_json::json!({ "label": label });
         let resp: AgentResponse<serde_json::Value> = self.post(&path, &body).await?;
-        Ok(resp.ok)
+        Ok(resp.ok
+            && resp
+                .data
+                .as_ref()
+                .and_then(|data| data.get("found"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            && resp
+                .data
+                .as_ref()
+                .and_then(|data| data.get("clicked"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false))
     }
     async fn type_text(&self, window_id: WindowId, field_index: usize, text: &str) -> Result<bool, AgentError> {
         let path = format!("/windows/{}/type", window_id.0);
