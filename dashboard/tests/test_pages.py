@@ -41,3 +41,11 @@ async def test_overview_partial_returns_html(client):
     response = await client.get("/partials/overview")
     assert response.status_code == 200
     assert "Gateway" in response.text or "Connected" in response.text or "status" in response.text.lower()
+
+@pytest.mark.asyncio
+async def test_overview_is_push_first_with_slow_fallback(client):
+    response = await client.get("/")
+    assert 'data-live-refresh' in response.text
+    assert 'ibctl-refresh' in response.text
+    assert 'every 30s' in response.text
+    assert 'stream-health' in response.text

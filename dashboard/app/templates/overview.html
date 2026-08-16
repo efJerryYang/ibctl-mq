@@ -2,9 +2,9 @@
 {% block content %}
 <div id="overview-content"
      hx-get="{{ root_path }}/partials/overview"
-     hx-trigger="load, every 5s, ibctl-refresh"
+     hx-trigger="load, ibctl-refresh, every 30s"
      hx-swap="innerHTML"
-     data-fixed-rate>
+     data-live-refresh>
     <div class="loading">Connecting to ibctl...</div>
 </div>
 {% endblock %}

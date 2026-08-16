@@ -69,6 +69,8 @@ class InstanceRegistry:
         self._subscribe_clients: list = []  # SubscribeClient instances
         self._poller_task: asyncio.Task | None = None
         self._status_updated: asyncio.Condition = asyncio.Condition()
+        self._status_revision = 0
+        self._last_status_update_unix_ms: int | None = None
 
         for ep in endpoints:
             self._endpoints[ep.mode] = ep
@@ -140,6 +142,7 @@ class InstanceRegistry:
         """Called by SubscribeClient (sync callback) when status arrives."""
         cache_key = f"{mode}:STATUS"
         self._cache[cache_key] = _CachedResponse(status, self.STATUS_TTL)
+        self._record_status_update()
         # Publish to ZMQ if configured
         zmq_pub = getattr(self, "_zmq_publisher", None)
         if zmq_pub:
@@ -150,6 +153,16 @@ class InstanceRegistry:
             loop.create_task(self._notify_update())
         except RuntimeError:
             pass  # No running loop (shouldn't happen in production)
+
+    def _record_status_update(self) -> None:
+        self._status_revision += 1
+        self._last_status_update_unix_ms = time.time_ns() // 1_000_000
+
+    def status_stream_metadata(self) -> dict[str, int | None]:
+        return {
+            "revision": self._status_revision,
+            "last_update_unix_ms": self._last_status_update_unix_ms,
+        }
 
     async def _notify_update(self):
         """Wake all waiters (SSE, monitors, ZMQ publisher)."""
@@ -280,6 +293,7 @@ class InstanceRegistry:
             raw = await client.send_command("STATUS")
             status_data = json.loads(raw) if raw else {}
             self._cache[cache_key] = _CachedResponse(status_data, self.STATUS_TTL)
+            self._record_status_update()
             return InstanceStatus(mode=mode, status=status_data)
         except Exception as e:
             logger.debug("Instance %s unreachable: %s", mode, e)

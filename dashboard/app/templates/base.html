@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ibctl Dashboard</title>
-    <link rel="stylesheet" href="{{ root_path }}/static/style.css?v=25">
+    <link rel="stylesheet" href="{{ root_path }}/static/style.css?v=26">
     <script src="{{ root_path }}/static/htmx.min.js"></script>
     <script>var ROOT_PATH = '{{ root_path }}';</script>
 </head>
@@ -13,6 +13,11 @@
         <div class="header-bar">
             <span class="header-title">ibctl</span>
             <span class="header-version" id="ibctl-version"></span>
+            <span class="stream-health stream-connecting" id="stream-health">
+                <span class="stream-dot"></span>
+                <span id="stream-health-label">CONNECTING</span>
+                <span id="stream-age"></span>
+            </span>
         </div>
         <nav class="tabs">
             <a href="{{ root_path }}/" class="tab {% if active_tab == 'overview' %}active{% endif %}">Overview</a>
@@ -40,48 +45,83 @@
         {% block content %}{% endblock %}
     </main>
     <script>
-    // SSE — real-time updates from server, triggers HTMX refresh on state changes
+    // Push-first SSE refresh with coalescing and visible freshness telemetry.
     (function() {
         var evtSource = null;
+        var reconnectTimer = null;
+        var refreshTimer = null;
+        var lastFingerprint = null;
+        var lastServerEventAt = null;
+        var health = document.getElementById('stream-health');
+        var healthLabel = document.getElementById('stream-health-label');
+        var streamAge = document.getElementById('stream-age');
+
+        function setHealth(state, label) {
+            if (!health) return;
+            health.className = 'stream-health stream-' + state;
+            healthLabel.textContent = label;
+        }
+
+        function refreshLivePartials() {
+            clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(function() {
+                document.querySelectorAll('[data-live-refresh][hx-get]').forEach(function(el) {
+                    htmx.trigger(el, 'ibctl-refresh');
+                });
+            }, 120);
+        }
+
+        function statusFingerprint(instances) {
+            return JSON.stringify(instances.map(function(row) {
+                var status = row.status || {};
+                return [row.mode, row.error || null, status.state || null,
+                        status.ready || false, status.clients || null,
+                        status.last_error || null, status.updated_at || null];
+            }));
+        }
+
         function connectSSE() {
+            clearTimeout(reconnectTimer);
             if (evtSource) evtSource.close();
+            setHealth('connecting', 'CONNECTING');
             evtSource = new EventSource('{{ root_path }}/api/v1/events');
+            evtSource.onopen = function() { setHealth('live', 'LIVE'); };
 
-            evtSource.addEventListener('state_change', function(e) {
-                var d = JSON.parse(e.data);
-                console.log('State change:', d.mode, d.from, '→', d.to);
-                // Trigger refresh of all HTMX-polled elements immediately
-                document.querySelectorAll('[hx-trigger]').forEach(function(el) {
-                    if (el.getAttribute('hx-get')) htmx.trigger(el, 'ibctl-refresh');
-                });
-            });
-
-            evtSource.addEventListener('ready_change', function(e) {
-                var d = JSON.parse(e.data);
-                console.log('Ready change:', d.mode, d.ready ? 'READY' : 'NOT READY');
-                document.querySelectorAll('[hx-trigger]').forEach(function(el) {
-                    if (el.getAttribute('hx-get')) htmx.trigger(el, 'ibctl-refresh');
-                });
-            });
-
-            // Status heartbeat — dispatch custom event for page-specific JS
+            evtSource.addEventListener('state_change', refreshLivePartials);
+            evtSource.addEventListener('ready_change', refreshLivePartials);
             evtSource.addEventListener('status', function(e) {
                 try {
-                    var d = JSON.parse(e.data);
-                    window.dispatchEvent(new CustomEvent('ibctl-status', {detail: d}));
-                    // Extract version from first instance's status
-                    if (d && d.length > 0 && d[0].status && d[0].status.version) {
-                        var el = document.getElementById('ibctl-version');
-                        if (el) el.textContent = 'v' + d[0].status.version;
+                    var payload = JSON.parse(e.data);
+                    var instances = payload.instances || payload;
+                    var meta = payload.meta || {};
+                    lastServerEventAt = Date.now();
+                    setHealth('live', meta.notified ? 'LIVE' : 'HEARTBEAT');
+                    window.dispatchEvent(new CustomEvent('ibctl-status', {detail: instances}));
+                    if (instances.length && instances[0].status && instances[0].status.version) {
+                        var version = document.getElementById('ibctl-version');
+                        if (version) version.textContent = 'v' + instances[0].status.version;
                     }
-                } catch(err) {}
+                    var fingerprint = statusFingerprint(instances);
+                    if (fingerprint !== lastFingerprint) {
+                        lastFingerprint = fingerprint;
+                        refreshLivePartials();
+                    }
+                } catch(err) { setHealth('stale', 'BAD EVENT'); }
             });
-
             evtSource.onerror = function() {
-                // Reconnect after 5s on error
-                setTimeout(connectSSE, 5000);
+                setHealth('stale', 'RECONNECTING');
+                evtSource.close();
+                reconnectTimer = setTimeout(connectSSE, 1500);
             };
         }
+
+        setInterval(function() {
+            if (!streamAge) return;
+            if (!lastServerEventAt) { streamAge.textContent = ''; return; }
+            var age = Math.max(0, Date.now() - lastServerEventAt);
+            streamAge.textContent = age < 1000 ? '<1s' : Math.floor(age / 1000) + 's';
+            if (age > 20000) setHealth('stale', 'STALE');
+        }, 500);
         connectSSE();
     })();
 

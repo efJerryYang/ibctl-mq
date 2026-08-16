@@ -1,7 +1,7 @@
 """Server-Sent Events endpoint for real-time multi-instance updates.
 
 Wakes instantly when the instance registry receives a push status update
-(via SUBSCRIBE). Falls back to a 5-second heartbeat if no updates arrive.
+(via SUBSCRIBE). Falls back to a 15-second browser-health heartbeat.
 Only pushes events to the browser when state changes are detected.
 """
 
@@ -31,16 +31,11 @@ async def events(request: Request):
             if await request.is_disconnected():
                 break
 
-            # Wait for push notification from SubscribeClient, or 5s heartbeat timeout
-            await registry.wait_for_update(timeout=5.0)
+            # Push-driven during normal operation. Timeout is a connection-health heartbeat.
+            notified = await registry.wait_for_update(timeout=15.0)
 
             try:
                 instances = registry.cached_all_status()
-
-                # Also cache STATE for each mode (state-history partial reads from cache)
-                # CONFIG is cached with 300s TTL and only fetched on first miss
-                for m in registry.modes():
-                    await registry.cached_command(m, "STATE", registry.STATUS_TTL)
 
                 for inst in instances:
                     mode = inst.mode
@@ -77,12 +72,29 @@ async def events(request: Request):
                     last_ready[mode] = current_ready
 
                 # Status update (on every push or heartbeat)
+                stream_meta = registry.status_stream_metadata()
                 yield {
                     "event": "status",
-                    "data": json.dumps([
-                        {"mode": i.mode, "status": i.status, "error": i.error}
-                        for i in instances
-                    ]),
+                    "data": json.dumps({
+                        "instances": [
+                            {
+                                "mode": i.mode,
+                                "status": i.status,
+                                "error": i.error,
+                                "cache_age_ms": (
+                                    None
+                                    if registry.cache_age(i.mode) is None
+                                    else round(registry.cache_age(i.mode) * 1000)
+                                ),
+                            }
+                            for i in instances
+                        ],
+                        "meta": {
+                            **stream_meta,
+                            "notified": notified,
+                            "server_time_unix_ms": __import__("time").time_ns() // 1_000_000,
+                        },
+                    }),
                 }
 
             except Exception as e:

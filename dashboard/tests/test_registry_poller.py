@@ -113,3 +113,14 @@ class TestCachePopulationWithoutSSE:
             "Monitor's data source (cached_all_status) must have real data "
             "even without a browser SSE connection"
         )
+
+@pytest.mark.asyncio
+async def test_status_stream_metadata_advances_on_fetch():
+    registry = _make_registry()
+    before = registry.status_stream_metadata()
+    assert before["revision"] == 0
+    assert before["last_update_unix_ms"] is None
+    await registry.all_status()
+    after = registry.status_stream_metadata()
+    assert after["revision"] == 1
+    assert isinstance(after["last_update_unix_ms"], int)
